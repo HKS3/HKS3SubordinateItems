@@ -1,16 +1,16 @@
 package Koha::Plugin::HKS3::SubordinateItems::SubordinateItemsController;
 
 use Mojo::Base 'Mojolicious::Controller';
+use utf8;
 
 use C4::Context;
 use C4::Biblio qw(GetXmlBiblio);
 use C4::XSLT qw(buildKohaItemsNamespace);
 
-use C4::External::Amazon;
-
 use Koha::Biblios;
 use Koha::Items;
 use Mojo::JSON qw(decode_json encode_json);
+use Koha::Plugin::HKS3::SubordinateItems::Records;
 
 my $translate = {
     'de-DE' => 
@@ -28,95 +28,11 @@ sub get {
     my $biblionumber = $c->validation->param('biblionumber');
     my $type  = $c->validation->param('type');
     my $lang_query  = $c->validation->param('lang');
-    my $subtype  = $c->validation->param('subtype') // 'volumes';
-    my $record = Koha::Biblios->find($biblionumber)->record;
-
-    my $dbh = C4::Context->dbh;
-    
-    my $controlfield = $record->field('001');
-    unless ($controlfield) {
-        return $c->render( status => 404, openapi => {} );
-    }
-    
-    my $internalid = $controlfield->data;
-    my $search = sprintf('"%s"', $controlfield->data); 
-    if ($subtype eq 'articles') {
-        $translate->{'de-DE'}->{'label'} = 'Artikel';
-    } else {
-        $translate->{'de-DE'}->{'label'} = 'Bände';
-    }
-
-    my $newquery = <<"SQL";
-    SELECT r.biblionumber
-         , r.id as record_id
-         , f.id as field_id
-         , f.tag
-         , s.code
-    FROM nm2db_records r
-    JOIN nm2db_fields f ON f.record_id = r.id
-    JOIN nm2db_subfields s ON s.field_id = f.id
-    JOIN biblio_metadata bm ON bm.biblionumber = r.biblionumber
-    WHERE s.value = ?
-    AND ((f.tag = '773' and s.code = 'w') or (f.tag = '830' and s.code = 'w'))
-    ORDER BY tag
-SQL
-    my $subords_query = $dbh->prepare($newquery);
-    $subords_query->execute($controlfield->data);
-    my $dbitems = $subords_query->fetchall_arrayref({});
-
-    my @items;
-    for my $item (@$dbitems) {
-        my ($is_article) = $dbh->selectrow_array(q[
-            SELECT substr(value, 8, 1) = 'a'
-            FROM nm2db_fields f
-            JOIN nm2db_subfields s ON f.id = s.field_id
-            WHERE f.record_id = ?
-            AND f.tag = 'leader'
-        ], {}, $item->{record_id});
-        next if ($subtype eq 'articles') != $is_article;
-
-        # our preference is 830v, 773g, 773q. There'll never be both 830 and 773 at the same time at this point, so alphabetical order of codes works for us
-        my ($volume) = $dbh->selectrow_array(q[
-            SELECT value FROM nm2db_subfields
-            WHERE field_id = ?
-            AND code in ('v', 'g', 'q')
-            ORDER BY code LIMIT 1
-        ], {}, $item->{field_id});
-
-        my ($pub_date) = $dbh->selectrow_array(q[
-            SELECT value FROM nm2db_fields f
-            JOIN nm2db_subfields s ON f.id = s.field_id
-            WHERE f.record_id = ?
-            AND f.tag = 264
-            AND f.indicator2 = '1'
-            AND s.code = 'c'
-        ], {}, $item->{record_id});
-
-        my ($isbn, $item_desc) = $dbh->selectrow_array(q[
-            SELECT isbn, GROUP_CONCAT(CONCAT_WS(' ', coded_location_qualifier, itemcallnumber, if(notforloan=0, '', '[Nicht entlehnbar]')) SEPARATOR ' <br> ') item
-            FROM biblioitems bi
-            LEFT JOIN items i ON bi.biblionumber = i.biblionumber
-            WHERE bi.biblionumber = ?
-            GROUP BY isbn
-        ], {}, $item->{biblionumber});
-
-        push @items, {
-            biblionumber => $item->{biblionumber},
-            isbn         => $isbn,
-            item         => $item_desc,
-            pub_date     => $pub_date,
-            volume       => $volume,
-        };
-    }
-
-    unless (@items) {
-        return $c->render( status => 404, openapi => {} );
-    }
-
-    @items = sort { # pub_date desc, volume desc. cmp because they aren't necessarily numbers
-        -($a->{pub_date} cmp $b->{pub_date})
-        or -($a->{volume} cmp $b->{volume})
-    } @items;
+    my $subtype = $c->validation->param('subtype') // 'volumes';
+    my %args = (biblionumber=>$biblionumber,subtype=>$subtype);
+    $args{$_} = $c->validation->param($_) for qw(start length search sort direction counts_only);
+    my $page = Koha::Plugin::HKS3::SubordinateItems::Records::page(C4::Context->dbh, %args);
+    return $c->render(status=>404,openapi=>{error=>'Record or control number not found'}) unless $page;
 
     my $xsl;
     my $htdocs;
@@ -129,40 +45,44 @@ SQL
     }
 
     my ($theme, $lang) = C4::Templates::themelanguage($htdocs, $xsl, $type);
-    $lang = $lang_query if $lang_query;
-    
+    $lang = $lang_query if $lang_query && $lang_query =~ /\A[a-z]{2,3}(?:-[A-Za-z0-9]{2,8})*\z/;
+    my $display_lang = $lang;
+    $lang = 'en' unless -r "$htdocs/$theme/$lang/xslt/$xsl";
     $xsl = "$htdocs/$theme/$lang/xslt/$xsl";
-    
-    my $i = 0;
+    my $de = $display_lang eq 'de-DE';
+    my $labels = {volumes=>$de ? 'Bände' : 'Volumes',articles=>$de ? 'Artikel' : 'Articles'};
+    my $columns = $translate->{$display_lang}->{columns} // ['Data','Volume','Year','Cover','Call number'];
+    my $draw = $c->validation->param('draw') // 0;
+    if ($args{counts_only}) {
+        return $c->render(status=>200,openapi=>{counts=>$page->{counts},labels=>$labels,
+            title=>$columns,datatable_lang=>$translate->{$display_lang}->{dt} // q{},data=>[],draw=>0+$draw});
+    }
+
+    my $sysxml = @{$page->{rows}} ? C4::XSLT::get_xslt_sysprefs() : q{};
     my $data = [];
-    foreach my $item (@items) {
-        $i++;
-        my $xml = GetXmlBiblio($item->{biblionumber});
+    foreach my $item (@{$page->{rows}}) {
+        my $xml = $item->{metadata};
+        die 'Missing MARCXML for subordinate record' unless defined $xml;
         my $itemsxml = buildKohaItemsNamespace($item->{biblionumber});
-
-        # Stolen from C4::XSLT::XSLTParse4Display, so that syspresfs like UseControlNumber apply
-        my $sysxml = C4::XSLT::get_xslt_sysprefs();
         $xml =~ s{</record>}{$itemsxml$sysxml</record>};
-
-        my $biblioitem = Koha::Biblioitems->find({ 'biblionumber' => $item->{biblionumber} });
-        my $isbn = C4::Koha::GetNormalizedISBN($biblioitem->isbn); # $isbn =~ s/\D//g;
+        my $isbn = C4::Koha::GetNormalizedISBN($item->{isbn});
         my $cr = C4::XSLT::engine->transform($xml, $xsl);
-        push(@$data, [
-            $cr,
-            $item->{volume},
-            $item->{pub_date}, 
-            ($isbn ? image_link($isbn, '', $i) : ''),
-            $item->{item},  
-        ]);
+        my $row = [$cr,$item->{volume}];
+        push @$row, $item->{pub_date},($isbn ? image_link($isbn,'',$item->{biblionumber}) : q{}),$item->{item}
+            if $subtype eq 'volumes';
+        push @$data,$row;
     }
 
     return $c->render( status => 200, openapi => {
-        count => $i,
+        count => $page->{recordsTotal},
+        recordsTotal => $page->{recordsTotal},
+        recordsFiltered => $page->{recordsFiltered},
+        draw => 0+$draw,
         data => $data,
-        datatable_lang => $translate->{$lang}->{dt},
-        lang => $lang, 
-        title => $translate->{$lang}->{columns}, 
-        label => $translate->{$lang}->{label}, 
+        datatable_lang => $translate->{$display_lang}->{dt} // q{},
+        lang => $display_lang,
+        title => $columns,
+        label => $labels->{$subtype},
     } );
 }
 

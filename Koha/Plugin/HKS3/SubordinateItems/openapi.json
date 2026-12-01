@@ -3,35 +3,115 @@
     "get": {
       "x-mojo-to": "HKS3::SubordinateItems::SubordinateItemsController#get",
       "operationId": "SubordinateItems",
-      "tags": ["biblios"],
-      "parameters": [{
-        "name": "type",
-        "in": "query",
-        "description": "opac or intranet",
-        "required": true,
-        "type": "string"
-      },
-      {
-        "name": "lang",
-        "in": "query",
-        "description": "Language",
-        "required": false,
-        "type": "string"
-      },
-      {
-        "name": "biblionumber",
-        "in": "query",
-        "description": "Internal biblio identifier",
-        "required": true,
-        "type": "integer"
-      },
-      {
-        "name": "subtype",
-        "in": "query",
-        "description": "'volumes' (default) or 'articles'",
-        "required": false,
-        "type": "string"
-      }
+      "tags": [
+        "biblios"
+      ],
+      "parameters": [
+        {
+          "name": "type",
+          "in": "query",
+          "description": "opac or intranet",
+          "required": true,
+          "type": "string",
+          "enum": [
+            "intranet",
+            "opac"
+          ]
+        },
+        {
+          "name": "lang",
+          "in": "query",
+          "description": "Language",
+          "required": false,
+          "type": "string",
+          "pattern": "^[a-z]{2,3}(-[A-Za-z0-9]{2,8})*$"
+        },
+        {
+          "name": "biblionumber",
+          "in": "query",
+          "description": "Internal biblio identifier",
+          "required": true,
+          "type": "integer"
+        },
+        {
+          "name": "subtype",
+          "in": "query",
+          "description": "'volumes' (default) or 'articles'",
+          "required": false,
+          "type": "string",
+          "enum": [
+            "volumes",
+            "articles"
+          ]
+        },
+        {
+          "in": "query",
+          "required": false,
+          "name": "start",
+          "type": "integer",
+          "minimum": 0,
+          "default": 0
+        },
+        {
+          "in": "query",
+          "required": false,
+          "name": "length",
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 100,
+          "default": 50
+        },
+        {
+          "in": "query",
+          "required": false,
+          "name": "draw",
+          "type": "integer",
+          "minimum": 0,
+          "default": 0
+        },
+        {
+          "in": "query",
+          "required": false,
+          "name": "search",
+          "type": "string",
+          "maxLength": 200
+        },
+        {
+          "in": "query",
+          "required": false,
+          "name": "sort",
+          "type": "string",
+          "enum": [
+            "default",
+            "title",
+            "volume",
+            "year",
+            "callnumber"
+          ],
+          "default": "default"
+        },
+        {
+          "in": "query",
+          "required": false,
+          "name": "direction",
+          "type": "string",
+          "enum": [
+            "asc",
+            "desc"
+          ],
+          "default": "desc"
+        },
+        {
+          "in": "query",
+          "required": false,
+          "name": "counts_only",
+          "type": "integer",
+          "enum": [
+            0,
+            1
+          ],
+          "default": 0
+        }
       ],
       "produces": [
         "application/json"
@@ -40,49 +120,100 @@
         "200": {
           "description": "A list of subordinate biblionumber",
           "schema": {
-              "type": "object",
+            "type": "object",
+            "properties": {
+              "count": {
+                "type": "integer"
+              },
+              "recordsTotal": {
+                "type": "integer"
+              },
+              "recordsFiltered": {
+                "type": "integer"
+              },
+              "draw": {
+                "type": "integer"
+              },
+              "counts": {
+                "type": "object",
                 "properties": {
-                  "pissed": {
-                    "description": "If the patron got pissed",
-                    "type": "boolean"
+                  "volumes": {
+                    "type": "integer"
+                  },
+                  "articles": {
+                    "type": "integer"
                   }
                 }
+              },
+              "labels": {
+                "type": "object"
+              },
+              "label": {
+                "type": "string"
+              },
+              "lang": {
+                "type": "string"
+              },
+              "title": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "datatable_lang": {
+                "type": "string",
+                "x-nullable": true
+              },
+              "data": {
+                "type": "array",
+                "items": {
+                  "type": "array",
+                  "items": {
+                    "type": "string",
+                    "x-nullable": true
+                  }
+                }
+              }
+            }
           }
         },
         "404": {
           "description": "An error occured",
           "schema": {
-              "type": "object",
-                "properties": {
-                  "error": {
-                    "description": "An explanation for the error",
-                    "type": "string"
-                  }
-                }
+            "type": "object",
+            "properties": {
+              "error": {
+                "description": "An explanation for the error",
+                "type": "string"
+              }
+            }
           }
         }
       }
     }
   },
   "/bytitle": {
-  "get": {
+    "get": {
       "x-mojo-to": "HKS3::SubordinateItems::SubordinateItemsController#bytitle",
       "operationId": "SubordinateItemsByTitle",
-      "tags": ["biblios"],
-      "parameters": [{
-        "name": "title",
-        "in": "query",
-        "description": "title",
-        "required": true,
-        "type": "string"
-      },
-      {
-        "name": "ignoreleader",
-        "in": "query",
-        "description": "ignoreleader",
-        "required": false,
-        "type": "string"
-      }
+      "tags": [
+        "biblios"
+      ],
+      "parameters": [
+        {
+          "name": "title",
+          "in": "query",
+          "description": "title",
+          "required": true,
+          "type": "string"
+        },
+        {
+          "name": "ignoreleader",
+          "in": "query",
+          "description": "ignoreleader",
+          "required": false,
+          "type": "string"
+        }
       ],
       "produces": [
         "application/json"
@@ -91,25 +222,25 @@
         "200": {
           "description": "A list of subordinate biblionumber",
           "schema": {
-              "type": "object",
-                "properties": {
-                  "pissed": {
-                    "description": "If the patron got pissed",
-                    "type": "boolean"
-                  }
-                }
+            "type": "object",
+            "properties": {
+              "pissed": {
+                "description": "If the patron got pissed",
+                "type": "boolean"
+              }
+            }
           }
         },
         "404": {
           "description": "An error occured",
           "schema": {
-              "type": "object",
-                "properties": {
-                  "error": {
-                    "description": "An explanation for the error",
-                    "type": "string"
-                  }
-                }
+            "type": "object",
+            "properties": {
+              "error": {
+                "description": "An explanation for the error",
+                "type": "string"
+              }
+            }
           }
         }
       }
