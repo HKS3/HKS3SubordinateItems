@@ -6,8 +6,6 @@ use C4::Context;
 use C4::Biblio qw(GetXmlBiblio);
 use C4::XSLT qw(buildKohaItemsNamespace);
 
-use C4::External::Amazon;
-
 use Koha::Biblios;
 use Koha::Items;
 use Mojo::JSON qw(decode_json encode_json);
@@ -38,8 +36,12 @@ sub get {
         return $c->render( status => 404, openapi => {} );
     }
     
-    my $internalid = $controlfield->data;
-    my $search = sprintf('"%s"', $controlfield->data); 
+    my @parent_identifiers = ($controlfield->data);
+    if (my $source_agency = $record->field('003')) {
+        my $agency = $source_agency->data;
+        push @parent_identifiers, "($agency)$parent_identifiers[0]"
+            if defined $agency && $agency ne '';
+    }
     if ($subtype eq 'articles') {
         $translate->{'de-DE'}->{'label'} = 'Artikel';
     } else {
@@ -56,12 +58,12 @@ sub get {
     JOIN nm2db_fields f ON f.record_id = r.id
     JOIN nm2db_subfields s ON s.field_id = f.id
     JOIN biblio_metadata bm ON bm.biblionumber = r.biblionumber
-    WHERE s.value = ?
+    WHERE s.value IN (@{[ join q{, }, ('?') x @parent_identifiers ]})
     AND ((f.tag = '773' and s.code = 'w') or (f.tag = '830' and s.code = 'w'))
     ORDER BY tag
 SQL
     my $subords_query = $dbh->prepare($newquery);
-    $subords_query->execute($controlfield->data);
+    $subords_query->execute(@parent_identifiers);
     my $dbitems = $subords_query->fetchall_arrayref({});
 
     my @items;
