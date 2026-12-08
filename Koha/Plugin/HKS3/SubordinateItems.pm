@@ -11,7 +11,11 @@ use Cwd qw(abs_path);
 
 use Mojo::JSON qw(decode_json);;
 
-our $VERSION = "0.9.2";
+use Koha::Database;
+use Koha::Plugin::HKS3::SubordinateItems::Settings;
+use Koha::Token;
+
+our $VERSION = "1.0.0";
 
 # thanks to https://git.biblibre.com/biblibre/koha-plugin-intranet-detail-hook/src/branch/master/Koha/Plugin/Com/BibLibre/IntranetDetailHook.pm
 # thanks to https://github.com/bywatersolutions/dev-koha-plugin-kitchen-sink
@@ -20,7 +24,7 @@ our $metadata = {
     name            => 'SubordinateItems Plugin',
     author          => 'Mark Hofstetter',
     date_authored   => '2020-10-25',
-    date_updated    => "2026-12-01",
+    date_updated    => "2026-12-08",
     minimum_version => '24.11.00.000',
     maximum_version => undef,
     version         => $VERSION,
@@ -39,6 +43,35 @@ sub new {
     $self->{cgi} = CGI->new();
 
     return $self;
+}
+
+sub configure {
+    my ($self) = @_;
+    my $cgi = $self->{cgi};
+    my $schema = Koha::Database->schema;
+    my $error;
+
+    if ($cgi->request_method eq 'POST' && ($cgi->param('op') // '') eq 'cud-save-sort') {
+        my $session = $cgi->cookie('CGISESSID');
+        my $token = $cgi->param('csrf_token');
+        return $self->output_html('', '403 Forbidden') unless $session && $token
+            && Koha::Token->new->check_csrf({session_id => $session, token => $token});
+        my @keys = qw(article_order volume_order);
+        my %settings = map { $_ => scalar $cgi->param($_) } @keys;
+        if (grep { !Koha::Plugin::HKS3::SubordinateItems::Settings::valid_order($_, $settings{$_}) } @keys) {
+            $error = 1;
+        } else {
+            $schema->txn_do(sub { $self->store_data(\%settings) });
+            return $self->go_home;
+        }
+    }
+
+    my $template = $self->get_template({file => 'configure.tt'});
+    $template->param(
+        sort_settings => Koha::Plugin::HKS3::SubordinateItems::Settings::load($schema->storage->dbh),
+        invalid_order => $error,
+    );
+    return $self->output_html($template->output, $error ? '400 Bad Request' : undef);
 }
 
 

@@ -11,6 +11,7 @@ use Koha::Biblios;
 use Koha::Items;
 use Mojo::JSON qw(decode_json encode_json);
 use Koha::Plugin::HKS3::SubordinateItems::Records;
+use Koha::Plugin::HKS3::SubordinateItems::Settings;
 
 my $translate = {
     'de-DE' => 
@@ -31,7 +32,12 @@ sub get {
     my $subtype = $c->validation->param('subtype') // 'volumes';
     my %args = (biblionumber=>$biblionumber,subtype=>$subtype);
     $args{$_} = $c->validation->param($_) for qw(start length search sort direction counts_only);
-    my $page = Koha::Plugin::HKS3::SubordinateItems::Records::page(C4::Context->dbh, %args);
+    my $dbh = C4::Context->dbh;
+    if (!$args{counts_only} && ($args{sort} // 'default') eq 'default') {
+        my $settings = Koha::Plugin::HKS3::SubordinateItems::Settings::load($dbh);
+        $args{default_order} = $settings->{$subtype eq 'articles' ? 'article_order' : 'volume_order'};
+    }
+    my $page = Koha::Plugin::HKS3::SubordinateItems::Records::page($dbh, %args);
     return $c->render(status=>404,openapi=>{error=>'Record or control number not found'}) unless $page;
 
     my $xsl;
@@ -67,7 +73,7 @@ sub get {
         $xml =~ s{</record>}{$itemsxml$sysxml</record>};
         my $isbn = C4::Koha::GetNormalizedISBN($item->{isbn});
         my $cr = C4::XSLT::engine->transform($xml, $xsl);
-        my $row = [$cr,$item->{volume}];
+        my $row = [$cr,$item->{volume} || $item->{part} || q{}];
         push @$row, $item->{pub_date},($isbn ? image_link($isbn,'',$item->{biblionumber}) : q{}),$item->{item}
             if $subtype eq 'volumes';
         push @$data,$row;

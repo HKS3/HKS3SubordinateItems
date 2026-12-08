@@ -21,7 +21,7 @@ die 'local KTD only' unless $dbh->selectrow_array('SELECT DATABASE()') eq 'koha_
 my $plugins=Test::MockModule->new('Koha::Plugins');
 $plugins->mock('call',sub{return ()});
 $plugins->mock('get_enabled_plugins',sub{return ()});
-my @tables=qw(biblio biblioitems biblio_metadata items nm2db_records nm2db_fields nm2db_subfields);
+my @tables=qw(biblio biblioitems biblio_metadata items nm2db_records nm2db_fields nm2db_subfields plugin_data);
 my @created;
 END { if ($dbh) { $dbh->do("DROP TEMPORARY TABLE IF EXISTS $_") for reverse @created } }
 for my $table (@tables) {
@@ -60,17 +60,26 @@ for my $i (1..4133) {
     my $id=$host+$i;
     my $article=$i<=4100;
     my $title=sprintf('%s %05d',$article?'Article':'Volume',$i);
-    my $leader=$article?'00000naa a2200000   4500':'00000nam a2200000   4500';
+    my $leader=$article?($i==2?'00000nab a2200000   4500':'00000naa a2200000   4500'):'00000nam a2200000   4500';
     my $volume=sprintf('%05d',$i);
     push @{$data{biblios}},[$id,$title,'Author', '2026-01-01'];
     push @{$data{biblioitems}},[$id,$id,'BK'];
     push @{$data{items}},[$id,$id,$id,'CPL','CPL','BK',sprintf('Signature %05d',$i),1];
     push @{$data{records}},[$id,'biblio',$id];
     normalized($id,'leader',$leader,q{},0);
-    normalized($id,'264','2026','c',2,'1');
+    if ($i==4101) {
+        normalized($id,'260','[1979]','c',2);
+    } else {
+        normalized($id,'264',($i>=4102 && $i<=4106 ? '1985' : '2026'),'c',2,'1');
+    }
     normalized($id,'264','2099','c',3,'4') if $i==3;
     my $link=normalized($id,$article?'773':'830','TEST-HOST','w',4);
-    normalized($id,$article?'773':'830',$volume,$article?'g':'v',4,undef,$link);
+    normalized($id,$article?'773':'830',($i==3 ? '00010–20' : $volume),$article?'g':'v',4,undef,$link);
+    normalized($id,'773','7<110','q',4,undef,$link) if $i==1;
+    normalized($id,'300','S. 2-9','a',6) if $i==2;
+    normalized($id,'300','400 Seiten','a',6) if $i==4;
+    my %parts = (4102=>'002. 10',4103=>'002.2',4104=>'10',4105=>'2',4106=>'1');
+    normalized($id,'245',$parts{$i},'n',3) if exists $parts{$i};
     if ($i==1) {
         my $extra=normalized($id,'830','TEST-HOST','w',5);
         normalized($id,'830','Wrong alternate volume','v',5,undef,$extra);
@@ -122,6 +131,12 @@ is($fetch->($dbh,biblionumber=>$host,subtype=>'articles',search=>'Signature 0000
 is($fetch->($dbh,biblionumber=>$host,subtype=>'articles',search=>'%')->{recordsFiltered},0,'search is literal, not SQL wildcard matching');
 my $single=$fetch->($dbh,biblionumber=>$host,subtype=>'articles',search=>'Article 00001');
 is($single->{rows}[0]{volume},'00001','volume is paired with the selected link field');
+my $page_order = $fetch->($dbh,biblionumber=>$host,subtype=>'articles',default_order=>'page_asc',length=>4);
+is_deeply([map {$_->{biblionumber}-$host} @{$page_order->{rows}}],[2,3,1,4],
+    'a and b sort together by page from 300$a, 773$g or 773$q, with missing pages last');
+my $volume_order = $fetch->($dbh,biblionumber=>$host,subtype=>'volumes',default_order=>'chronological_asc',length=>6);
+is_deeply([map {$_->{biblionumber}-$host} @{$volume_order->{rows}}],[4101,4106,4105,4103,4102,4104],
+    'older imprints and numeric volumes and parts are sorted before paging');
 my $ascending=$fetch->($dbh,biblionumber=>$host,subtype=>'articles',sort=>'title',direction=>'asc',length=>2);
 is($ascending->{rows}[0]{biblionumber},$host+1,'global ascending title order');
 is(scalar @{$fetch->($dbh,biblionumber=>$host,subtype=>'articles',length=>99999)->{rows}},100,'defensive page-size cap');
@@ -161,6 +176,15 @@ is(scalar @{$t->tx->res->json->{data}},50,'real API renders exactly 50 records')
 is($namespace_calls,50,'only the current page builds item namespaces');
 is(scalar @{$t->tx->res->json->{data}[0]},2,'article rows match the two frontend columns');
 like($t->tx->res->json->{data}[0][0],qr/Article 04100/,'real Koha XSLT renders the correct page');
+$dbh->do(q{INSERT INTO plugin_data (plugin_class,plugin_key,plugin_value) VALUES
+    ('Koha::Plugin::HKS3::SubordinateItems','article_order','page_asc'),
+    ('Koha::Plugin::HKS3::SubordinateItems','volume_order','chronological_asc')});
+$t->get_ok("$url&subtype=articles&length=1")->status_is(200);
+like($t->tx->res->json->{data}[0][0],qr/Article 00002/,'API uses the instance configuration');
+$t->get_ok("$url&subtype=articles&sort=title&direction=asc&length=1")->status_is(200);
+like($t->tx->res->json->{data}[0][0],qr/Article 00001/,'explicit column sorting takes precedence over the configured default');
+$t->get_ok("$german&subtype=articles&start=1&length=1")->status_is(200);
+like($t->tx->res->json->{data}[0][0],qr/Article 00003/,'the configured order is applied before the next page');
 $t->get_ok("$url&subtype=volumes&length=10")->status_is(200)->json_is('/recordsTotal',33);
 is(scalar @{$t->tx->res->json->{data}[0]},5,'volume rows retain all five columns');
 $t->get_ok("$url&length=1000")->status_is(400);

@@ -1,7 +1,73 @@
 package Koha::Plugin::HKS3::SubordinateItems::Records;
 
 use Modern::Perl;
+use utf8;
 use HTML::Entities qw(encode_entities);
+
+sub _first_page {
+    my ($enumeration, @descriptions) = @_;
+    return 0 + $1 if ($enumeration // q{}) =~ /<\s*([0-9]+)/;
+    for my $description (grep { defined && length } @descriptions) {
+        return 0 + $1 if $description =~ /\b(?:S\.|Seiten?|pp?\.|pages?)\s*([0-9]+)/i;
+        return 0 + $1 if $description =~ /\A\s*([0-9]+)\s*[-–—]\s*[0-9]+/;
+    }
+    return undef;
+}
+
+sub _year {
+    for my $description (grep { defined && length } @_) {
+        return 0 + $1 if $description =~ /\b([0-9]{4})\b/;
+    }
+    return undef;
+}
+
+sub _volume_numbers {
+    my ($row) = @_;
+    my ($enumeration) = split /</, ($row->{enumeration} // q{}), 2;
+    for my $label ($enumeration, $row->{part}, $row->{volume}) {
+        my @numbers = ($label // q{}) =~ /([0-9]+)/g;
+        return \@numbers if @numbers;
+    }
+    return [];
+}
+
+sub _compare_known_numbers {
+    my ($left, $right) = @_;
+    return $left <=> $right if defined($left) && defined($right);
+    return defined($right) <=> defined($left);
+}
+
+sub _compare_volume_numbers {
+    my ($left, $right) = @_;
+    return !!@$right <=> !!@$left unless @$left && @$right;
+    for my $i (0 .. $#$left) {
+        return 1 if $i > $#$right;
+        my $comparison = $left->[$i] <=> $right->[$i];
+        return $comparison if $comparison;
+    }
+    return @$left <=> @$right;
+}
+
+sub _default_order {
+    my ($preset, $rows) = @_;
+    if ($preset eq 'page_asc') {
+        for my $row (@$rows) {
+            $row->{page_number} = _first_page($row->{enumeration}, $row->{related_parts}, $row->{pagination});
+        }
+        return sub { _compare_known_numbers($_[0]{page_number}, $_[1]{page_number}) };
+    }
+    if ($preset eq 'chronological_asc') {
+        for my $row (@$rows) {
+            $row->{sort_year} = _year($row->{pub_date}, $row->{imprint_date});
+            $row->{volume_numbers} = _volume_numbers($row);
+        }
+        return sub {
+            _compare_known_numbers($_[0]{sort_year}, $_[1]{sort_year})
+                || _compare_volume_numbers($_[0]{volume_numbers}, $_[1]{volume_numbers});
+        };
+    }
+    return sub { ($_[1]{pub_date} cmp $_[0]{pub_date}) || ($_[1]{volume} cmp $_[0]{volume}) };
+}
 
 sub _batches {
     my ($ids, $callback) = @_;
@@ -42,6 +108,8 @@ sub page {
         my ($batch, $in) = @_;
         my $condition = $args{counts_only} ? q{n.tag='leader'} : q{
             (n.tag='leader' OR (n.tag='264' AND n.code='c' AND n.ind2='1')
+             OR (n.tag='260' AND n.code='c') OR (n.tag='245' AND n.code='n')
+             OR (n.tag='300' AND n.code='a')
              OR (n.tag IN ('773','830') AND n.code IN ('v','g','q')))
         };
         my $fields = $dbh->selectall_arrayref(qq{
@@ -53,10 +121,18 @@ sub page {
         for my $f (@$fields) {
             my $r = $rows{$f->{biblionumber}};
             if ($f->{tag} eq 'leader') {
-                $r->{is_article} //= substr($f->{value} // q{}, 7, 1) eq 'a' ? 1 : 0;
+                $r->{is_article} //= substr($f->{value} // q{}, 7, 1) =~ /\A[ab]\z/ ? 1 : 0;
             } elsif ($f->{tag} eq '264') {
                 $r->{pub_date} = $f->{value} // q{} if !length $r->{pub_date};
+            } elsif ($f->{tag} eq '260') {
+                $r->{imprint_date} //= $f->{value} if length($f->{value} // q{});
+            } elsif ($f->{tag} eq '245') {
+                $r->{part} = join(' ', grep { defined && length } $r->{part}, $f->{value});
+            } elsif ($f->{tag} eq '300') {
+                $r->{pagination} //= $f->{value} if length($f->{value} // q{});
             } elsif ($f->{field_id} == $r->{field_id}) {
+                $r->{enumeration} //= $f->{value} if $f->{code} eq 'q';
+                $r->{related_parts} //= $f->{value} if $f->{code} eq 'g';
                 if (!defined($r->{volume_code}) || $f->{code} lt $r->{volume_code}) {
                     $r->{volume} = $f->{value} // q{};
                     $r->{volume_code} = $f->{code};
@@ -99,16 +175,20 @@ sub page {
     if (length $search) {
         @ids = grep {
             my $r = $rows{$_};
-            index(lc(join(' ', map {$r->{$_} // q{}} qw(title subtitle author volume pub_date item_text))), $search) >= 0
+            index(lc(join(' ', map {$r->{$_} // q{}} qw(title subtitle author volume part pub_date item_text))), $search) >= 0
         } @ids;
     }
     my %order_fields = (title=>'title',volume=>'volume',year=>'pub_date',callnumber=>'item_text');
     my $order = $order_fields{$args{sort} // q{}};
     my $direction = ($args{direction} // q{}) eq 'desc' ? -1 : 1;
+    if ($order && $order eq 'volume') {
+        $rows{$_}{volume} ||= $rows{$_}{part} // q{} for @ids;
+    }
+    my $compare = $order
+        ? sub { $direction * (lc($_[0]{$order} // q{}) cmp lc($_[1]{$order} // q{})) }
+        : _default_order($args{default_order} // 'legacy', [@rows{@ids}]);
     @ids = sort {
-        ($order ? $direction * (lc($rows{$a}{$order} // q{}) cmp lc($rows{$b}{$order} // q{}))
-            : (($rows{$b}{pub_date} cmp $rows{$a}{pub_date}) || ($rows{$b}{volume} cmp $rows{$a}{volume})))
-        || $a <=> $b
+        $compare->($rows{$a}, $rows{$b}) || $a <=> $b
     } @ids;
     my $filtered = scalar @ids;
     my $start = ($args{start} // 0) =~ /^\d+$/ ? 0 + ($args{start} // 0) : 0;

@@ -1,0 +1,46 @@
+[% USE raw %]
+[% SET de = LANG.match('^de') %]
+[% INCLUDE 'doc-head-open.inc' %]
+<title>SubordinateItems › [% IF de %]Konfiguration[% ELSE %]Configuration[% END %]</title>
+[% INCLUDE 'doc-head-close.inc' %]
+</head>
+<body id="subordinateitems_configure" class="plugins">
+[% INCLUDE 'header.inc' %]
+<main class="container-fluid">
+    <h1>SubordinateItems</h1>
+    [% IF invalid_order %]
+        <div class="alert alert-danger" role="alert">
+            [% IF de %]Bitte eine gültige Reihenfolge auswählen.[% ELSE %]Select a valid sort order.[% END %]
+        </div>
+    [% END %]
+    <p>[% IF de %]Standardreihenfolge im Fachdienst und im OPAC.[% ELSE %]Default sort order in the staff interface and OPAC.[% END %]</p>
+    <form method="post" action="/cgi-bin/koha/plugins/run.pl">
+        [% INCLUDE 'csrf-token.inc' %]
+        <input type="hidden" name="class" value="[% CLASS | html %]">
+        <input type="hidden" name="method" value="configure">
+        <input type="hidden" name="op" value="cud-save-sort">
+        <fieldset class="rows">
+            <ol>
+                <li>
+                    <label for="article_order">[% IF de %]Beiträge[% ELSE %]Articles[% END %]</label>
+                    <select id="article_order" name="article_order" required>
+                        <option value="legacy"[% IF sort_settings.article_order == 'legacy' %] selected[% END %]>[% IF de %]Bisherige Reihenfolge[% ELSE %]Existing order[% END %]</option>
+                        <option value="page_asc"[% IF sort_settings.article_order == 'page_asc' %] selected[% END %]>[% IF de %]Erste Seite, aufsteigend[% ELSE %]First page, ascending[% END %]</option>
+                    </select>
+                </li>
+                <li>
+                    <label for="volume_order">[% IF de %]Bände[% ELSE %]Volumes[% END %]</label>
+                    <select id="volume_order" name="volume_order" required>
+                        <option value="legacy"[% IF sort_settings.volume_order == 'legacy' %] selected[% END %]>[% IF de %]Bisherige Reihenfolge[% ELSE %]Existing order[% END %]</option>
+                        <option value="chronological_asc"[% IF sort_settings.volume_order == 'chronological_asc' %] selected[% END %]>[% IF de %]Jahr, Band und Teilband, aufsteigend[% ELSE %]Year, volume and part, ascending[% END %]</option>
+                    </select>
+                </li>
+            </ol>
+        </fieldset>
+        <fieldset class="action">
+            <button type="submit" class="btn btn-primary">[% IF de %]Speichern[% ELSE %]Save[% END %]</button>
+            <a class="cancel" href="/cgi-bin/koha/plugins/plugins-home.pl">[% IF de %]Abbrechen[% ELSE %]Cancel[% END %]</a>
+        </fieldset>
+    </form>
+</main>
+[% INCLUDE 'intranet-bottom.inc' %]

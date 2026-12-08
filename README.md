@@ -15,7 +15,25 @@ is no longer available in Koha 26.05.06. Cover links remain supported.
 Run the controller regression test in a configured Koha environment:
 `prove -v -I. t/controller_load.t`.
 
-## Paged lists (0.9.2)
+## Default sorting (1.0.0)
+
+In Koha's **Plugins** administration, open **Configure** for SubordinateItems.
+The settings apply to both the staff interface and OPAC. Existing installations
+keep the legacy order until an administrator selects a different default.
+
+- **Articles** can be ordered by first page. The plugin reads the first-page
+  portion of `773$q` from the matched host link, then looks for a page locator
+  in that link's `773$g` or in `300$a`.
+- **Volumes** can be ordered by year, volume and part, ascending. The plugin
+  uses `264 _1$c`, with `260$c` as fallback, then compares volume and part
+  numbers from `773$q`, `245$n`, or the existing linked volume designation.
+
+Both MARC bibliographic levels `a` and `b` appear in Articles. Unknown sort
+keys appear after known ones, with record number breaking ties. Clicking a
+column overrides the default for that table. All sorting precedes paging, and
+the plugin leaves MARC records intact.
+
+## Paged lists
 
 Tabs request counts first and load their table only when opened. DataTables
 uses server-side paging, search and sorting. The API defaults to 50 records
